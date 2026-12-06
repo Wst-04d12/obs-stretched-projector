@@ -224,12 +224,14 @@ static void SetupRegThisPtrObsProjector(const struct _GPR* reg) {
 
 __declspec(dllexport) extern uintptr_t init(void) {
 
-    unsigned long func_size;
+    unsigned long func_size = 0;
     uintptr_t p = LocateFunction("OBSProjector::OBSRender", NULL, &func_size);
 
-    if (p == NULL) goto failed;
+    if (p == NULL or func_size == 0) goto failed;
 
     uintptr_t gs_set_viewport = LocateFunction("gs_set_viewport", "obs.dll", NULL);
+
+    if (gs_set_viewport == NULL) goto failed;
 
     for (unsigned long offset = 0; offset < func_size - 1; offset = offset + 1) {
         uintptr_t ip = p + offset;
@@ -238,11 +240,17 @@ __declspec(dllexport) extern uintptr_t init(void) {
             continue;
         }
         else {
-            INT32 disp = *(INT32*)(ip + 2);
-            if (*(uintptr_t*)(disp + ip + 6) == gs_set_viewport) {
-                pBase = ip;
-                break;
+            __try {
+                INT32 disp = *(INT32*)(ip + 2);
+                if (*(uintptr_t*)(disp + ip + 6) == gs_set_viewport) {
+                    pBase = ip;
+                    break;
+                }
             }
+            __except(EXCEPTION_EXECUTE_HANDLER) {
+                continue;
+            }
+
         }
         
     }

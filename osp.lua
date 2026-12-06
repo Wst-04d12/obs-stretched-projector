@@ -15,6 +15,8 @@ ffi.cdef[[
 
 local patch = ffi.load(script_path() .. "obs_stretched_projector")
 
+local compatible = true
+
 local setting_enabled = false
 
 local setting_ofsp_enabled = false
@@ -23,7 +25,7 @@ local notified
 --local full_compatible = false
 
 
-function script_update(settings)
+function script_update(settings) if not compatible then return end
 
     local enabled = obs.obs_data_get_bool(settings, "ospEnabled")
 
@@ -59,7 +61,7 @@ function script_update(settings)
 end
 
 
-function script_unload()
+function script_unload() if not compatible then return end
     if setting_enabled then
         patch.projector_patch_disable()
         setting_enabled = false
@@ -68,13 +70,10 @@ function script_unload()
 end
 
 
-local function empty()
-end
-
 function script_load()
     local pBase = patch.init()
     if pBase == 0 then
-        script_update, script_unload = empty, empty
+        compatible = false
     else
         print(string.format("Located pBase = 0x%x", pBase))
     end
