@@ -156,7 +156,7 @@ static BOOLEAN query_thread_information(DWORD pid, LPCWSTR _name, DWORD tids[], 
 // curent OBS utilize only one thread for graphic, which could enter the patching area causing unsafety issue
 // but we are looking-ahead to future OBS versions that could potentially spawn multiple graphic threads so we take care all of them.
 #define _osp_graphics_thread_preserve 8
-static UCHAR patch_safe(void (*patch)(uintptr_t), uintptr_t arg1) {
+static BYTE patch_safe(void (*patch)(uintptr_t), uintptr_t arg1) {
     DWORD graphics_threads          [_osp_graphics_thread_preserve];
     HANDLE h_graphics_threads       [_osp_graphics_thread_preserve] = { 0 };
     BYTE graphics_threads_error     [_osp_graphics_thread_preserve] = { 0 };
@@ -198,8 +198,11 @@ static UCHAR patch_safe(void (*patch)(uintptr_t), uintptr_t arg1) {
         }
     }
 
+    BYTE applied = FALSE;
+
     if (all_success) {
         (*patch)(arg1);
+        applied = TRUE;
     }
 
     for (size_t i = 0; i < counter; i = i + 1) {
@@ -217,12 +220,16 @@ static UCHAR patch_safe(void (*patch)(uintptr_t), uintptr_t arg1) {
         CloseHandle(h_graphics_threads[i]);
     }
 
+    BYTE ret;
+
     if (not all_success) {
-        return 2;
+        ret = (applied << 4) | 2;
     }
     else {
-        return TRUE;
+        ret = (applied << 4) | TRUE;
     }
+
+    return ret;
 
 }
 
@@ -244,7 +251,7 @@ static void _patch(UINT64 pBase) {
 
 __declspec(dllexport) extern void projector_patch_enable() {
 
-    BYTE success;
+    BYTE result;
 
     DWORD old;
 
@@ -252,11 +259,11 @@ __declspec(dllexport) extern void projector_patch_enable() {
         return MsgErr("VirtualProtect failed.");
     }
 
-    success = patch_safe(&_patch, pBase);
+    result = patch_safe(&_patch, pBase);
 
     VirtualProtect(pBase, 6, old, &old);
 
-    if (success != TRUE) {
+    if ((result >> 4) != TRUE) {
         MsgErr("Failed Enabling Patch.");
     }
 
@@ -270,7 +277,7 @@ static void _depatch(UINT64 pBase) {
 
 __declspec(dllexport) extern void projector_patch_disable() {
 
-    BYTE success;
+    BYTE result;
 
     DWORD old;
 
@@ -278,11 +285,11 @@ __declspec(dllexport) extern void projector_patch_disable() {
         return MsgErr("VirtualProtect failed.");
     }
 
-    success = patch_safe(&_depatch, pBase);
+    result = patch_safe(&_depatch, pBase);
 
     VirtualProtect(pBase, 6, old, &old);
 
-    if (success != TRUE) {
+    if ((result >> 4) != TRUE) {
         MsgErr("Failed Disabling Patch.");
     }
 
