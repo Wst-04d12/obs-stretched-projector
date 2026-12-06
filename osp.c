@@ -1,10 +1,16 @@
+#pragma warning(disable: 4005)
 #include <windows.h>
 #include <stdio.h>
-
+#include <ntstatus.h>
+#include <winternl.h>
 #include <iso646.h>
 #include <dbghelp.h>
 
 #pragma comment(lib, "Dbghelp.lib")
+#pragma comment(lib, "Ntdll.lib")
+#pragma comment(lib, "Kernel32.lib")
+
+#include "_ospexdefs.h"
 
 #pragma section(".text")
 
@@ -68,43 +74,217 @@ _Success_(return != NULL) static void* LocateFunction(const char* funcName, cons
 
 }
 
+#define heap ((PProcess_Enviroment_Block)pTeb->ProcessEnvironmentBlock)->ProcessHeap
+static BOOLEAN query_thread_information(DWORD pid, LPCWSTR _name, DWORD tids[], SIZE_T _bufSize, PSIZE_T _found) {
+
+    BOOLEAN ret = FALSE;
+    PTEB pTeb = NtCurrentTeb();
+
+    ULONG retLen, bufSize;
+    NtQuerySystemInformation(SystemProcessInformation, NULL, NULL, &retLen);
+    bufSize = retLen * 2;
+    LPVOID pBuf = HeapAlloc(heap, NULL, (SIZE_T)bufSize);
+
+    NTSTATUS status = NtQuerySystemInformation(SystemProcessInformation, pBuf, bufSize, &retLen);
+    if (retLen >= bufSize or status != STATUS_SUCCESS or HeapReAlloc(heap, HEAP_REALLOC_IN_PLACE_ONLY, pBuf, retLen) == NULL) {
+        goto failed;
+    }
+
+    PSystem_Process_Information pSpi = pBuf;
+
+    while (TRUE) {
+
+        if (pSpi -> UniqueProcessId == pid) {
+
+            PSYSTEM_THREAD_INFORMATION threads = (PBYTE)pSpi + FIELD_OFFSET(System_Process_Information, Threads);
+            DWORD threads_found = 0;
+
+            for (ULONG i = 0; i < pSpi -> NumberOfThreads; i = i + 1) {
+                DWORD tid = threads[i].ClientId.UniqueThread;
+                HANDLE hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+                if (hThread) {
+                    PWSTR desc = NULL;
+                    HRESULT hr = GetThreadDescription(hThread, &desc);
+                    if (SUCCEEDED(hr)) {
+                        /*printf("Thread ID: %lu | Name: %ls", tid, desc);*/
+                        //if (desc[0] == L'\0') {
+                        //    printf("%s", "[unnamed / unavailable]");
+                        //}
+                        if (wcsstr(desc, _name)) {
+                            threads_found = threads_found + 1;
+                            if (threads_found <= _bufSize / sizeof(tids[0])) {
+                                tids[threads_found - 1] = tid;
+                            }
+                        }
+                        //else {
+                        //    putchar('\n');
+                        //}
+                        LocalFree(desc);
+                    }
+                    else {
+                        //printf("Thread ID: %lu | GetThreadDescription failed: HRESULT=0x%08lX\n", tid, (unsigned long)hr);
+                        CloseHandle(hThread);
+                        goto failed;
+                    }
+                    CloseHandle(hThread);
+                }
+                else {
+                    //printf("Thread ID: %lu | OpenThread failed: %lu\n", tid, GetLastError());
+                    goto failed;
+                }
+            }
+
+            ret = TRUE;
+            *_found = threads_found;
+            break;
+        }
+
+        if (pSpi -> NextEntryOffset == NULL) {
+            break;
+        }
+
+        pSpi = (PBYTE)pSpi + pSpi -> NextEntryOffset;
+
+    }
+
+    failed:
+    HeapFree(heap, NULL, pBuf);
+    return ret;
+
+}
+
+// curent OBS utilize only one thread for graphic, which could enter the patching area causing unsafety issue
+// but we are looking-ahead to future OBS versions that could potentially spawn multiple graphic threads so we take care all of them.
+#define _osp_graphics_thread_preserve 8
+static UCHAR patch_safe(void (*patch)(uintptr_t), uintptr_t arg1) {
+    DWORD graphics_threads          [_osp_graphics_thread_preserve];
+    HANDLE h_graphics_threads       [_osp_graphics_thread_preserve] = { 0 };
+    BYTE graphics_threads_error     [_osp_graphics_thread_preserve] = { 0 };
+    SIZE_T thread_count;
+    BOOLEAN success = query_thread_information(GetCurrentProcessId(), L"graphics thread", graphics_threads, sizeof graphics_threads, &thread_count);
+    if (not success or thread_count > ARRAYSIZE(graphics_threads) or thread_count == 0) {
+        return FALSE;
+    }
+    BYTE all_success = TRUE;
+    size_t counter = 0;
+    for (size_t i = 0; i < thread_count; i = i + 1) {
+        HANDLE hThread = OpenThread(THREAD_SUSPEND_RESUME | SYNCHRONIZE, FALSE, graphics_threads[i]);
+        if (hThread != NULL) {
+            h_graphics_threads[i] = hThread;
+            counter = counter + 1;
+        }
+        else {
+            all_success = FALSE;
+            break;
+        }
+    }
+
+    if (not all_success) {
+        for (size_t i = 0; i < counter; i = i + 1) {
+            CloseHandle(h_graphics_threads[i]);
+        }
+        return 2;
+    }
+
+    counter = 0;
+
+    for (size_t i = 0; i < thread_count; i = i + 1) {
+        if (SuspendThread(h_graphics_threads[i]) != -1) {
+            counter = counter + 1;
+        }
+        else {
+            all_success = FALSE;
+            break;
+        }
+    }
+
+    if (all_success) {
+        (*patch)(arg1);
+    }
+
+    for (size_t i = 0; i < counter; i = i + 1) {
+        if (ResumeThread(h_graphics_threads[i]) != -1 or WaitForSingleObject(h_graphics_threads[i], 0) == WAIT_OBJECT_0) {
+            continue;
+        }
+        else if (ResumeThread(h_graphics_threads[i]) == -1) {
+            graphics_threads_error[i] = TRUE;
+            all_success = FALSE;
+        }
+
+    }
+
+    for (size_t i = 0; i < thread_count; i = i + 1) {
+        CloseHandle(h_graphics_threads[i]);
+    }
+
+    if (not all_success) {
+        return 2;
+    }
+    else {
+        return TRUE;
+    }
+
+}
+
+
+
 static ptrdiff_t pBase = 'Myon';
 
 static uintptr_t pJ =    'Myon';
 
 static unsigned char b_disp[4] = {'M', 'y', 'o', 'n'};
 
+
+static void _patch(UINT64 pBase) {
+    //overwrite instruction at patch point from `call qword ptr [&gs_set_viewport]` to `jmp qword ptr [jumper]`
+    *(unsigned char*)(pBase + 1) = 0x25; //call -> jmp
+    *(int*)(pBase + 2) = (uintptr_t)pJ - (pBase + 6); //[&gs_set_viewport] -> [jumper]
+    FlushInstructionCache(GetCurrentProcess(), pBase, 6);
+}
+
 __declspec(dllexport) extern void projector_patch_enable() {
+
+    BYTE success;
 
     DWORD old;
 
-    //overwrite instruction at patch point from `call qword ptr [&gs_set_viewport]` to `jmp qword ptr [jumper]`
+    if (not VirtualProtect(pBase, 6, PAGE_EXECUTE_READWRITE, &old)) {
+        return MsgErr("VirtualProtect failed.");
+    }
 
-    VirtualProtect(pBase, 6, PAGE_EXECUTE_READWRITE, &old);
-
-    *(unsigned char*)(pBase + 1) = 0x25; //call -> jmp
-
-    *(int*)(pBase + 2) = (uintptr_t)pJ - (pBase + 6); //[&gs_set_viewport] -> [jumper]
-
-    FlushInstructionCache(GetCurrentProcess(), pBase, 6);
+    success = patch_safe(&_patch, pBase);
 
     VirtualProtect(pBase, 6, old, &old);
 
+    if (success != TRUE) {
+        MsgErr("Failed Enabling Patch.");
+    }
+
+}
+
+static void _depatch(UINT64 pBase) {
+    *(unsigned char*)(pBase + 1) = 0x15;
+    *(int*)(pBase + 2) = *(int*)b_disp;
+    FlushInstructionCache(GetCurrentProcess(), pBase, 6);
 }
 
 __declspec(dllexport) extern void projector_patch_disable() {
 
+    BYTE success;
+
     DWORD old;
 
-    VirtualProtect(pBase, 6, PAGE_EXECUTE_READWRITE, &old);
+    if (not VirtualProtect(pBase, 6, PAGE_EXECUTE_READWRITE, &old)) {
+        return MsgErr("VirtualProtect failed.");
+    }
 
-    *(unsigned char*)(pBase + 1) = 0x15;
-
-    *(int*)(pBase + 2) = *(int*)b_disp;
-
-    FlushInstructionCache(GetCurrentProcess(), pBase, 6);
+    success = patch_safe(&_depatch, pBase);
 
     VirtualProtect(pBase, 6, old, &old);
+
+    if (success != TRUE) {
+        MsgErr("Failed Disabling Patch.");
+    }
 
 }
 
@@ -197,7 +377,7 @@ static void SetupRegThisPtrObsProjector(const struct _GPR* reg) {
 
                 thisRegister = i;
                 *(struct mov_inst*)(OP + 0x0A) = mov_insts[i];
-                FlushInstructionCache(GetCurrentProcess(), OP + 0x0A, 3);
+                FlushInstructionCache(GetCurrentProcess(), OP + 0x0A, sizeof(struct mov_inst));
 
                 VirtualProtect(pJ, 8, PAGE_READWRITE, &old_protect);
                 *(uintptr_t*)pJ = OP;
