@@ -74,7 +74,7 @@ _Success_(return != NULL) static void* LocateFunction(const char* funcName, cons
 
 }
 
-#define heap ((PProcess_Enviroment_Block)pTeb->ProcessEnvironmentBlock)->ProcessHeap
+static HANDLE heap;
 static BOOLEAN query_thread_information(DWORD pid, LPCWSTR _name, DWORD tids[], SIZE_T _bufSize, PSIZE_T _found) {
 
     BOOLEAN ret = FALSE;
@@ -411,10 +411,18 @@ static void SetupRegThisPtrObsProjector(const struct _GPR* reg) {
 
 __declspec(dllexport) extern uintptr_t init(void) {
 
+    heap = *(HANDLE*)((PBYTE)(NtCurrentTeb() -> ProcessEnvironmentBlock) + 48);
+    const UINT32 obs_ver = (UINT32(*)(void))GetProcAddress(GetModuleHandleA("obs.dll"), "obs_get_version")();
+    BYTE obs301_compat_mode = FALSE;
+
+    //char buffer[64];
+    //snprintf(buffer, sizeof(buffer), "OBS Version: %u", obs_ver);
+    //MessageBoxA(NULL, buffer, "", MB_OK | MB_ICONINFORMATION);
+
     unsigned long func_size = 0;
     uintptr_t p = LocateFunction("OBSProjector::OBSRender", NULL, &func_size);
-
-    if (p == NULL or func_size == 0) goto failed;
+    // fail at sub 30.1 versions, otherwise search in 1KB range and use compatibility mode
+    if (p == NULL or (func_size == 0 and (obs_ver < 503382016 or (func_size = 0x400, obs301_compat_mode = TRUE, FALSE)))) goto failed;
 
     uintptr_t gs_set_viewport = LocateFunction("gs_set_viewport", "obs.dll", NULL);
 
@@ -473,6 +481,11 @@ __declspec(dllexport) extern uintptr_t init(void) {
     *((uintptr_t*)mem + 1) = pBase + 6;
 
     *(INT32*)(OP + 0x2B + 2) = mem + 8 - (OP + 0x2B + 6);
+
+    if (obs301_compat_mode) {
+        (OP)[0x21] = '\xE0'; // r12d
+        (OP)[0x24] = '\xF9'; // r15d
+    }
 
 #undef OP
 

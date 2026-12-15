@@ -1,4 +1,4 @@
-### OBS Stretched Projector Plugin for Windows x86_64  
+### OBS (30.1+) Stretched Projector Plugin for Windows x86_64  
   
 ### Usage:  
 1. Decompress the ZIP attached in Release.  
