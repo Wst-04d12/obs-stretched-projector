@@ -78,7 +78,6 @@ static HANDLE heap;
 static BOOLEAN query_thread_information(DWORD pid, LPCWSTR _name, DWORD tids[], SIZE_T _bufSize, PSIZE_T _found) {
 
     BOOLEAN ret = FALSE;
-    PTEB pTeb = NtCurrentTeb();
 
     ULONG retLen, bufSize;
     NtQuerySystemInformation(SystemProcessInformation, NULL, NULL, &retLen);
