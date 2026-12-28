@@ -411,7 +411,7 @@ static void SetupRegThisPtrObsProjector(const struct _GPR* reg) {
 __declspec(dllexport) extern uintptr_t init(void) {
 
     heap = *(HANDLE*)((PBYTE)(NtCurrentTeb() -> ProcessEnvironmentBlock) + 48);
-    const UINT32 obs_ver = (UINT32(*)(void))GetProcAddress(GetModuleHandleA("obs.dll"), "obs_get_version")();
+    const UINT32 obs_ver = (*(UINT32(*)(void))GetProcAddress(GetModuleHandleA("obs.dll"), "obs_get_version"))();
     BYTE obs301_compat_mode = FALSE;
 
     //char buffer[64];
